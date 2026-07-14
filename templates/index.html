@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>EPUB2XTC Studio</title>
+<link rel="stylesheet" href="/static/style.css"/>
+</head>
+<body>
+<header>
+  <h1>EPUB2XTC Studio</h1>
+  <p class="subtitle">Convert EPUBs to XTeink-native <code>.xtc</code> files, with live preview.</p>
+</header>
+
+<main>
+  <section id="upload-section" class="card">
+    <h2>1. Book</h2>
+    <label class="field">
+      <span>EPUB file</span>
+      <input type="file" id="epub-input" accept=".epub"/>
+    </label>
+    <label class="field">
+      <span>Custom font (optional — overrides the EPUB's embedded font)</span>
+      <input type="file" id="font-input" accept=".ttf,.otf"/>
+    </label>
+    <button id="upload-btn">Load book</button>
+    <div id="upload-status" class="status"></div>
+    <div id="book-meta" class="meta hidden">
+      <div><strong id="meta-title"></strong></div>
+      <div id="meta-author" class="muted"></div>
+      <div id="meta-language" class="muted"></div>
+    </div>
+  </section>
+
+  <section id="options-section" class="card hidden">
+    <h2>2. Options</h2>
+    <p class="hint">Modeled on XTeink's own converter option groups — Typography, Page &amp; Margins, Content.</p>
+
+    <div class="option-group">
+      <h3>Page &amp; device</h3>
+      <div class="row">
+        <label class="field">
+          <span>Device preset</span>
+          <select id="device-select">
+            <option value="x4">X4 — 480×800</option>
+            <option value="x3">X3 — 528×792</option>
+            <option value="custom">Custom size…</option>
+          </select>
+        </label>
+        <label class="field" id="custom-size-fields" style="display:none">
+          <span>Custom width × height (px)</span>
+          <span class="inline">
+            <input type="number" id="width-input" placeholder="480"/>
+            ×
+            <input type="number" id="height-input" placeholder="800"/>
+          </span>
+        </label>
+      </div>
+      <label class="field">
+        <span>Font</span>
+        <select id="font-select"></select>
+      </label>
+    </div>
+
+    <div class="option-group">
+      <h3>Typography</h3>
+      <div class="row">
+        <label class="field">
+          <span>Font size (px): <output id="font-size-out">22</output></span>
+          <input type="range" id="font-size-input" min="12" max="36" value="22"/>
+        </label>
+        <label class="field">
+          <span>Font weight</span>
+          <select id="font-weight-select">
+            <option value="normal">Normal</option>
+            <option value="bold">Bold</option>
+          </select>
+        </label>
+      </div>
+      <div class="row">
+        <label class="field">
+          <span>Line height: <output id="line-height-out">1.3</output></span>
+          <input type="range" id="line-height-input" min="1.0" max="2.0" step="0.05" value="1.3"/>
+        </label>
+        <label class="field">
+          <span>Paragraph spacing (em): <output id="para-spacing-out">0.5</output></span>
+          <input type="range" id="para-spacing-input" min="0" max="1.5" step="0.05" value="0.5"/>
+        </label>
+      </div>
+      <div class="row">
+        <label class="field">
+          <span>Text align</span>
+          <select id="text-align-select">
+            <option value="left">Left</option>
+            <option value="justify">Justify</option>
+          </select>
+        </label>
+        <label class="field checkbox">
+          <input type="checkbox" id="hyphenation-input"/>
+          <span>Hyphenation (best-effort; needs a hyphenation dictionary for the text's language)</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="option-group">
+      <h3>Margins</h3>
+      <div class="row">
+        <label class="field">
+          <span>Margin (% of page): <output id="margin-pct-out">5</output>%</span>
+          <input type="range" id="margin-pct-input" min="0" max="15" step="0.5" value="5"/>
+        </label>
+      </div>
+    </div>
+
+    <div class="option-group">
+      <h3>Content</h3>
+      <div class="row">
+        <label class="field checkbox">
+          <input type="checkbox" id="cover-input" checked/>
+          <span>Include cover image as page 1</span>
+        </label>
+        <label class="field">
+          <span>Limit chapters (0 = all; useful for a quick test run)</span>
+          <input type="number" id="limit-chapters-input" min="0" value="0"/>
+        </label>
+      </div>
+    </div>
+
+    <div class="actions">
+      <button id="preview-btn">Preview first pages</button>
+      <button id="convert-btn" class="primary">Convert to .xtc</button>
+    </div>
+  </section>
+
+  <section id="preview-section" class="card hidden">
+    <h2>Preview</h2>
+    <div id="preview-status" class="status"></div>
+    <div id="preview-images" class="preview-grid"></div>
+  </section>
+
+  <section id="convert-section" class="card hidden">
+    <h2>Conversion</h2>
+    <div id="convert-status" class="status"></div>
+    <progress id="convert-progress" max="1" value="0"></progress>
+    <div id="convert-result"></div>
+  </section>
+</main>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

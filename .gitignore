@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# per-session scratch space / conversion output -- not source
+uploads/*
+!uploads/.gitkeep
+output/*
+!output/.gitkeep
+
+.DS_Store
