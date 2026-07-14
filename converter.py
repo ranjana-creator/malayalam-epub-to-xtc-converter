@@ -112,7 +112,6 @@ class LayoutConfig:
     # Content
     include_cover: bool = True
     limit_chapters: Optional[int] = None
-    batch_char_budget: int = 900
 
     # ---- Derived layout, computed by recompute() ----
     content_w: int = field(init=False, default=0)
@@ -327,19 +326,6 @@ def split_top_level_blocks(body_html: str) -> List[str]:
     return blocks
 
 
-def batch_blocks(blocks: List[str], char_budget: int = 900) -> List[str]:
-    batches = []
-    cur, cur_len = [], 0
-    for b in blocks:
-        visible_len = len(re.sub(r"<[^>]+>", "", b))
-        if cur and cur_len + visible_len > char_budget:
-            batches.append("\n".join(cur))
-            cur, cur_len = [], 0
-        cur.append(b)
-        cur_len += visible_len
-    if cur:
-        batches.append("\n".join(cur))
-    return batches
 
 
 def build_chapter_html(cfg: LayoutConfig, font_path: str, body_html: str, width_px: int) -> str:
@@ -414,17 +400,26 @@ def _render_and_slice(cfg: LayoutConfig, page, font_path, body_html, tmp_html_pa
 
 
 def render_chapter_to_pages(cfg: LayoutConfig, page, font_path, body_html, tmp_html_path,
-                            debug_png=None, max_pages: Optional[int] = None) -> List[Image.Image]:
-    """Render one chapter, slice into a list of device-resolution '1'-mode images.
+                            debug_png=None, max_pages: Optional[int] = None,
+                            ) -> Tuple[List[Image.Image], bool]:
+    """Render one HTML fragment as a single continuous CSS multi-column flow,
+    slice into a list of device-resolution '1'-mode images.
 
     Grows the render width column-by-column-doubling until the last column
     comes back blank (proving the true end of content was captured, since a
     too-narrow fixed width silently clips instead of erroring). If
     `max_pages` is set (preview mode), stops as soon as enough columns are
     available -- callers just want a quick look, not the full chapter.
+
+    Returns `(pages, overflowed)`. `overflowed` is True when the content did
+    not fit even at `cfg.safe_max_cols` columns (the Chromium screenshot
+    width ceiling) -- the caller should split the input in two and render
+    each half separately in that case, since this function silently clips
+    rather than erroring on a too-narrow fixed width.
     """
     n_cols_guess = 4
     crops: List[Image.Image] = []
+    overflowed = False
     while True:
         crops = _render_and_slice(cfg, page, font_path, body_html, tmp_html_path, n_cols_guess, debug_png)
         if not crops or _is_blank(crops[-1]):
@@ -432,6 +427,7 @@ def render_chapter_to_pages(cfg: LayoutConfig, page, font_path, body_html, tmp_h
         if max_pages is not None and len(crops) >= max_pages:
             break
         if n_cols_guess >= cfg.safe_max_cols:
+            overflowed = True
             break
         n_cols_guess = min(n_cols_guess * 2, cfg.safe_max_cols)
 
@@ -447,7 +443,40 @@ def render_chapter_to_pages(cfg: LayoutConfig, page, font_path, body_html, tmp_h
         canvas.paste(crop, (cfg.left_margin, cfg.top_margin))
         bw = canvas.convert("1", dither=Image.NONE)
         pages.append(bw)
-    return pages
+    return pages, overflowed
+
+
+def render_blocks_to_pages(cfg: LayoutConfig, page, font_path, blocks: List[str],
+                           tmp_html_path: str) -> List[Image.Image]:
+    """Render a chapter's top-level HTML blocks into device pages.
+
+    Tries to render the *entire* chapter as one continuous multi-column
+    flow (so page breaks only ever land where the text actually runs out of
+    room on a page -- never at an arbitrary cut point). The only reason to
+    ever split a chapter into multiple independent render passes is
+    Chromium's screenshot width ceiling (`cfg.safe_max_cols` columns per
+    pass, ~24 pages for typical layouts) -- so we only split when a pass
+    actually overflows that ceiling, and even then we split on a block
+    boundary and recurse, halving each time, so the number of "forced"
+    hard page breaks is minimal (roughly one per `safe_max_cols` pages of
+    content, not one every batch).
+    """
+    if not blocks:
+        return []
+    if len(blocks) == 1:
+        pages, _overflowed = render_chapter_to_pages(cfg, page, font_path, blocks[0], tmp_html_path)
+        return pages
+
+    body_html = "\n".join(blocks)
+    pages, overflowed = render_chapter_to_pages(cfg, page, font_path, body_html, tmp_html_path)
+    if not overflowed:
+        return pages
+
+    mid = len(blocks) // 2
+    return (
+        render_blocks_to_pages(cfg, page, font_path, blocks[:mid], tmp_html_path)
+        + render_blocks_to_pages(cfg, page, font_path, blocks[mid:], tmp_html_path)
+    )
 
 
 # --------------------------------------------------------------------------
@@ -604,12 +633,7 @@ def convert(epub_content_dir: str, out_path: str, cfg: LayoutConfig, font_path: 
                         report(f"[{idx + 1}/{len(chapters)}] empty, skipped")
                         continue
                     blocks = split_top_level_blocks(body_html)
-                    batches = batch_blocks(blocks, cfg.batch_char_budget)
-                    chapter_pages: List[Image.Image] = []
-                    for batch_html in batches:
-                        chapter_pages.extend(
-                            render_chapter_to_pages(cfg, page, font_path, batch_html, tmp_html)
-                        )
+                    chapter_pages = render_blocks_to_pages(cfg, page, font_path, blocks, tmp_html)
                     if chapter_pages:
                         start_idx = len(all_pages)
                         all_pages.extend(chapter_pages)
@@ -672,10 +696,10 @@ def preview(epub_content_dir: str, cfg: LayoutConfig, font_path: str,
                         if not body_html.strip():
                             continue
                         blocks = split_top_level_blocks(body_html)
-                        batches = batch_blocks(blocks, cfg.batch_char_budget)
+                        body_batch = "\n".join(blocks)
                         needed = max_pages - len(pages)
-                        rendered = render_chapter_to_pages(
-                            cfg, page, font_path, batches[0], tmp_html, max_pages=needed
+                        rendered, _overflowed = render_chapter_to_pages(
+                            cfg, page, font_path, body_batch, tmp_html, max_pages=needed
                         )
                         pages.extend(rendered)
                 finally:
