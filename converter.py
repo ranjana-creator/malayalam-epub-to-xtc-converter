@@ -43,6 +43,16 @@ PAGE_TABLE_ENTRY_SIZE = 16   # sizeof(PageTableEntry)
 PAGE_HEADER_SIZE = 22        # sizeof(XtgPageHeader)
 CHAPTER_RECORD_SIZE = 96     # 80-byte name + start/end page (u16 each) + padding
 
+# Metadata (title/author) -- XtcParser::readTitle/readAuthor in the firmware
+# use *hardcoded* absolute file offsets (not the header's metadataOffset
+# field, which is otherwise unused by the reader), so these must line up
+# exactly and the page table must be pushed back to make room for them.
+TITLE_OFFSET = 0x38   # 56 -- immediately after the 56-byte header
+TITLE_SIZE = 128      # incl. required trailing NUL
+AUTHOR_OFFSET = 0xB8  # 184 -- immediately after the title block
+AUTHOR_SIZE = 64      # incl. required trailing NUL
+METADATA_BLOCK_SIZE = (AUTHOR_OFFSET + AUTHOR_SIZE) - TITLE_OFFSET  # 192
+
 DEVICE_PRESETS = {
     "x4": (480, 800),
     "x3": (528, 792),
@@ -455,12 +465,27 @@ def pack_chapter_record(name: str, start_idx: int, end_idx: int) -> bytes:
     return record
 
 
+def _pack_fixed_string(s: Optional[str], size: int) -> bytes:
+    """Null-terminated UTF-8 string in a fixed-size buffer (matches the
+    firmware's fixed char[] buffers for title/author). Truncates on a UTF-8
+    character boundary rather than mid-byte-sequence."""
+    b = (s or "").encode("utf-8")
+    limit = size - 1  # always leave room for the trailing NUL
+    if len(b) > limit:
+        b = b[:limit]
+        while b and (b[-1] & 0xC0) == 0x80:  # mid-multibyte-sequence continuation byte
+            b = b[:-1]
+    return b + b"\x00" * (size - len(b))
+
+
 def pack_xtc(cfg: LayoutConfig, pages: List[Image.Image], out_path: str,
-            chapters: Optional[List[Tuple[str, int, int]]] = None) -> int:
-    """Pack rendered pages (+ optional chapter table) into a .xtc file.
-    Returns the file size in bytes."""
+            chapters: Optional[List[Tuple[str, int, int]]] = None,
+            title: Optional[str] = None, author: Optional[str] = None) -> int:
+    """Pack rendered pages (+ optional chapter table, + optional title/author
+    metadata) into a .xtc file. Returns the file size in bytes."""
     n = len(pages)
-    page_table_offset = HEADER_SIZE
+    has_metadata = bool((title or "").strip() or (author or "").strip())
+    page_table_offset = HEADER_SIZE + (METADATA_BLOCK_SIZE if has_metadata else 0)
     data_offset = page_table_offset + n * PAGE_TABLE_ENTRY_SIZE
 
     blobs = []
@@ -491,9 +516,9 @@ def pack_xtc(cfg: LayoutConfig, pages: List[Image.Image], out_path: str,
         1, 0,
         n,
         0,
-        0, 0, 1 if chapters else 0,
+        1 if has_metadata else 0, 0, 1 if chapters else 0,
         1,
-        0,
+        TITLE_OFFSET if has_metadata else 0,
         page_table_offset,
         data_offset,
         0,
@@ -502,10 +527,17 @@ def pack_xtc(cfg: LayoutConfig, pages: List[Image.Image], out_path: str,
     )
     assert len(header) == HEADER_SIZE, len(header)
 
+    metadata_block = b""
+    if has_metadata:
+        metadata_block = _pack_fixed_string(title, TITLE_SIZE) + _pack_fixed_string(author, AUTHOR_SIZE)
+        assert len(metadata_block) == METADATA_BLOCK_SIZE, len(metadata_block)
+
     page_table = b"".join(struct.pack("<QIHH", off, size, w, h) for (off, size, w, h) in entries)
 
     with open(out_path, "wb") as f:
         f.write(header)
+        if metadata_block:
+            f.write(metadata_block)
         f.write(page_table)
         for blob in blobs:
             f.write(blob)
@@ -531,6 +563,7 @@ def convert(epub_content_dir: str, out_path: str, cfg: LayoutConfig, font_path: 
     if not opf_candidates:
         raise ValueError("No .opf found")
     opf_path = os.path.join(epub_content_dir, opf_candidates[0])
+    book_meta = parse_metadata(opf_path)
 
     chapters = parse_opf(opf_path)
     if cfg.limit_chapters:
@@ -580,8 +613,8 @@ def convert(epub_content_dir: str, out_path: str, cfg: LayoutConfig, font_path: 
                     if chapter_pages:
                         start_idx = len(all_pages)
                         all_pages.extend(chapter_pages)
-                        title = extract_chapter_title(chap_path) or f"Chapter {idx + 1}"
-                        chapter_ranges.append((title, start_idx, len(all_pages) - 1))
+                        chapter_title = extract_chapter_title(chap_path) or f"Chapter {idx + 1}"
+                        chapter_ranges.append((chapter_title, start_idx, len(all_pages) - 1))
                     report(f"[{idx + 1}/{len(chapters)}] {chap_href}: {len(chapter_pages)} pages")
             finally:
                 browser.close()
@@ -591,7 +624,10 @@ def convert(epub_content_dir: str, out_path: str, cfg: LayoutConfig, font_path: 
     if not all_pages:
         raise ValueError("No pages rendered")
 
-    size_bytes = pack_xtc(cfg, all_pages, out_path, chapters=chapter_ranges)
+    size_bytes = pack_xtc(
+        cfg, all_pages, out_path, chapters=chapter_ranges,
+        title=book_meta.get("title"), author=book_meta.get("author"),
+    )
     return {
         "pages": len(all_pages),
         "chapters": len(chapter_ranges),
